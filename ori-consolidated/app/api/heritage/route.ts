@@ -15,6 +15,13 @@ type SeedEntry =
   | CultureSeed["histories"][number]
   | CultureSeed["songs_proverbs"][number];
 
+type RecipeDraft = {
+  heritageLines?: string[];
+  ingredientTranslations?: { meaning: string; heritage: string }[];
+  vocab?: { heritage: string; meaning: string }[];
+  completeEmoji?: string;
+};
+
 const HERITAGE_TO_CULTURE_ID: Record<string, string> = {
   "kiche maya": "kiche_maya",
   "quechua": "quechua",
@@ -66,6 +73,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (category === "recipe") {
+      const content = await buildRecipeContent(
+        source as SeedRecipe,
+        culture,
+        heritage,
+        mainstream
+      );
+      return NextResponse.json(content);
+    }
+
     let content: HeritageContent;
     try {
       content = await generateJSON<HeritageContent>({
@@ -105,15 +122,7 @@ export async function POST(req: NextRequest) {
       content = fallbackHeritageContent(source, category, heritage, mainstream);
     }
 
-    if (category === "recipe") {
-      content.recipeGame = buildRecipeGame(
-        source as SeedRecipe,
-        culture,
-        content.recipeGame
-      );
-    } else {
-      delete content.recipeGame;
-    }
+    delete content.recipeGame;
 
     return NextResponse.json(content);
   } catch (err) {
@@ -121,6 +130,143 @@ export async function POST(req: NextRequest) {
     console.error("[/api/heritage]", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+async function buildRecipeContent(
+  source: SeedRecipe,
+  culture: CultureSeed,
+  heritage: string,
+  mainstream: string
+): Promise<HeritageContent> {
+  const mainstreamLines = recipeMainstreamLines(source);
+  const ingredientMeanings = recipeIngredientMeanings(source, culture);
+  let draft: RecipeDraft | null = null;
+
+  try {
+    draft = await generateJSON<RecipeDraft>({
+      system:
+        "You are only a translator for a recipe lesson. Do not add myths, tales, history, new ingredients, or new facts. " +
+        "Translate the exact provided recipe lines and ingredient words into the requested heritage language.",
+      prompt:
+        `Heritage language: ${heritage}\n` +
+        `Learner language: ${mainstream}\n` +
+        `Recipe name: ${source.name}\n` +
+        `Recipe kind: ${source.kind}\n` +
+        `LINES_TO_TRANSLATE:\n${JSON.stringify(mainstreamLines, null, 2)}\n` +
+        `INGREDIENT_WORDS_TO_TRANSLATE:\n${JSON.stringify(ingredientMeanings, null, 2)}\n\n` +
+        `Return JSON with exactly:\n` +
+        `{\n` +
+        `  "heritageLines": ["same number of lines as LINES_TO_TRANSLATE, translated into ${heritage}"],\n` +
+        `  "ingredientTranslations": [ { "meaning": "exact English ingredient from INGREDIENT_WORDS_TO_TRANSLATE", "heritage": "translated ingredient word in ${heritage}" } ],\n` +
+        `  "vocab": [ { "heritage": "translated useful recipe word in ${heritage}", "meaning": "its ${mainstream} meaning from the recipe" } ],\n` +
+        `  "completeEmoji": "one emoji that represents the finished dish"\n` +
+        `}`,
+      temperature: 0.1,
+      maxOutputTokens: 1536,
+    });
+  } catch (err) {
+    console.warn("[/api/heritage] Recipe translation unavailable, using seed fallback.", err);
+  }
+
+  const heritageLines = validTranslatedLines(draft?.heritageLines, mainstreamLines)
+    ? draft!.heritageLines!
+    : mainstreamLines;
+  const ingredientTranslationMap = new Map(
+    (draft?.ingredientTranslations ?? []).map((item) => [
+      normalizeIngredient(item.meaning),
+      item.heritage,
+    ])
+  );
+  const recipeGame = buildRecipeGame(source, culture, draft, ingredientTranslationMap);
+  const vocab = buildRecipeVocab(source, draft, ingredientTranslationMap);
+
+  return {
+    title: source.name,
+    heritage: heritageLines.join("\n"),
+    translation: mainstreamLines.join("\n"),
+    vocab,
+    quiz: buildRecipeQuiz(source, culture),
+    recipeGame,
+  };
+}
+
+function recipeMainstreamLines(source: SeedRecipe): string[] {
+  const sentences = source.recipe
+    .split(/(?<=[.!?])\s+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+
+  return [
+    `${source.name} is a ${source.kind}.`,
+    `Important ingredients include ${source.ingredients.slice(0, 4).join(", ")}.`,
+    ...sentences,
+    source.notes ? `Cultural note: ${source.notes}` : "",
+  ]
+    .filter(Boolean)
+    .slice(0, 7);
+}
+
+function recipeIngredientMeanings(source: SeedRecipe, culture: CultureSeed) {
+  return [
+    ...source.ingredients.slice(0, 4),
+    ...decoyMeaningsForRecipe(source, culture),
+  ];
+}
+
+function validTranslatedLines(lines: unknown, expectedLines: string[]) {
+  return (
+    Array.isArray(lines) &&
+    lines.length === expectedLines.length &&
+    lines.every((line) => typeof line === "string" && line.trim().length > 0)
+  );
+}
+
+function buildRecipeVocab(
+  source: SeedRecipe,
+  draft: RecipeDraft | null,
+  ingredientTranslationMap: Map<string, string>
+) {
+  const ingredientVocab = source.ingredients.slice(0, 4).map((meaning) => ({
+    heritage: ingredientTranslationMap.get(normalizeIngredient(meaning)) || meaning,
+    meaning,
+  }));
+  const generatedVocab = (draft?.vocab ?? []).filter(
+    (item) => item.heritage?.trim() && item.meaning?.trim()
+  );
+
+  return [...ingredientVocab, ...generatedVocab]
+    .filter(
+      (item, index, all) =>
+        all.findIndex((other) => normalizeIngredient(other.meaning) === normalizeIngredient(item.meaning)) ===
+        index
+    )
+    .slice(0, 5);
+}
+
+function buildRecipeQuiz(source: SeedRecipe, culture: CultureSeed) {
+  const decoys = decoyMeaningsForRecipe(source, culture);
+  const rightIngredient = source.ingredients[0] ?? source.name;
+  const wrongA = decoys[0] ?? "bus stop";
+  const wrongB = decoys[1] ?? "bank form";
+
+  return [
+    {
+      question: `What dish are you learning to cook?`,
+      options: [source.name, wrongA, wrongB],
+      answer: 0,
+    },
+    {
+      question: `Which ingredient belongs in ${source.name}?`,
+      options: [rightIngredient, wrongA, wrongB],
+      answer: 0,
+    },
+    {
+      question: "Where did this recipe information come from?",
+      options: ["The checked-in culture seed dataset", "A myth card", "A map listing"],
+      answer: 0,
+    },
+  ];
 }
 
 function fallbackHeritageContent(
@@ -263,35 +409,64 @@ function hash(value: string) {
 function buildRecipeGame(
   source: SeedRecipe,
   culture: CultureSeed,
-  generated?: HeritageContent["recipeGame"]
+  draft: RecipeDraft | null,
+  ingredientTranslationMap: Map<string, string>
 ): HeritageContent["recipeGame"] {
   const ingredients = source.ingredients.slice(0, 4).map((meaning, index) => ({
-    heritage: generated?.ingredients?.[index]?.heritage || meaning,
+    heritage: ingredientTranslationMap.get(normalizeIngredient(meaning)) || meaning,
     meaning,
-    emoji: generated?.ingredients?.[index]?.emoji || emojiForIngredient(meaning),
+    emoji: emojiForIngredient(meaning),
   }));
 
-  const sourceIngredientSet = new Set(source.ingredients.map((item) => item.toLowerCase()));
-  const decoyMeanings = culture.recipes
-    .flatMap((recipe) => recipe.ingredients)
-    .filter((ingredient, index, all) => {
-      const lower = ingredient.toLowerCase();
-      return !sourceIngredientSet.has(lower) && all.findIndex((item) => item.toLowerCase() === lower) === index;
-    })
-    .slice(0, 3);
+  const decoyMeanings = decoyMeaningsForRecipe(source, culture);
 
   const decoys: RecipeIngredient[] = decoyMeanings.map((meaning, index) => ({
-    heritage: generated?.decoys?.[index]?.heritage || meaning,
+    heritage: ingredientTranslationMap.get(normalizeIngredient(meaning)) || meaning,
     meaning,
-    emoji: generated?.decoys?.[index]?.emoji || emojiForIngredient(meaning),
+    emoji: emojiForIngredient(meaning),
   }));
 
   return {
     dish: source.name,
-    completeEmoji: generated?.completeEmoji || "🍲",
+    completeEmoji: safeFoodEmoji(draft?.completeEmoji) || emojiForDish(source),
     ingredients,
     decoys,
   };
+}
+
+function decoyMeaningsForRecipe(source: SeedRecipe, culture: CultureSeed) {
+  const sourceIngredientSet = new Set(source.ingredients.map(normalizeIngredient));
+  const decoys = culture.recipes
+    .flatMap((recipe) => recipe.ingredients)
+    .filter((ingredient, index, all) => {
+      const normalized = normalizeIngredient(ingredient);
+      return (
+        !sourceIngredientSet.has(normalized) &&
+        all.findIndex((item) => normalizeIngredient(item) === normalized) === index
+      );
+    })
+    .slice(0, 3);
+
+  if (decoys.length >= 3) return decoys;
+  return [...decoys, "apple", "fish", "salt"].slice(0, 3);
+}
+
+function normalizeIngredient(value: string) {
+  return normalizeName(value);
+}
+
+function safeFoodEmoji(value: unknown) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 4 ? trimmed : "";
+}
+
+function emojiForDish(source: SeedRecipe) {
+  const lower = `${source.name} ${source.kind}`.toLowerCase();
+  if (lower.includes("drink") || lower.includes("atol") || lower.includes("tea")) return "☕";
+  if (lower.includes("dumpling") || lower.includes("tamal")) return "🫔";
+  if (lower.includes("bread")) return "🍞";
+  return "🍲";
 }
 
 function emojiForIngredient(meaning: string) {
