@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+.git
+.env
+.env.local
+.env*.local
+services/ocr-api/.venv
+**/__pycache__
+*.pyc
+*.zip
+.DS_Store
+outputs

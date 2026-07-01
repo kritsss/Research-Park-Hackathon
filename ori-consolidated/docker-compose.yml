@@ -1,0 +1,15 @@
+services:
+  ori:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Optional. The app has safe fallbacks when these are blank.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_DEPLOYMENT: ${AZURE_OPENAI_DEPLOYMENT:-}
+      OCR_INTERNAL_URL: http://127.0.0.1:8000
+      NEXT_PUBLIC_OCR_API_URL: http://127.0.0.1:8000

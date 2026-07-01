@@ -1,0 +1,13 @@
+NOTICE TO PAY RENT OR QUIT
+Date: June 30, 2026
+Tenant: Sample Tenant
+Property: 123 Demo Street, Springfield, IL
+
+You are hereby notified that rent in the amount of $1,450.00 is past due.
+You must pay the full amount or vacate the premises within 5 days of this notice.
+If you do not respond, the landlord may file an eviction case in court.
+
+Court information line: (312) 555-0134
+Landlord office: (312) 555-0199
+
+This is a sample document for demo/testing only.
